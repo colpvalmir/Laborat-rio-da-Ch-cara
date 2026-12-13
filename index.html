@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#16324f">
+  <meta name="description" content="Organize a vida, o trabalho e as finanças da sua chácara.">
+  <title>Laboratório da Chácara</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Ir para o conteúdo</a>
+  <header class="topbar">
+    <button class="icon-button menu-button" id="menu-button" type="button" aria-label="Abrir menu" aria-expanded="false">☰</button>
+    <a class="brand" href="#/inicio" aria-label="Laboratório da Chácara, início">
+      <span class="brand-mark" aria-hidden="true">LC</span>
+      <span class="brand-copy"><strong>Laboratório</strong><small>da Chácara</small></span>
+    </a>
+    <div class="top-actions">
+      <button class="button button-primary quick-open" id="quick-open" type="button">＋ <span>Registro rápido</span></button>
+      <button class="icon-button theme-toggle" id="theme-toggle" type="button" aria-label="Alternar tema claro e escuro" title="Alternar tema">◐</button>
+      <button class="button button-quiet" id="export-button" type="button">Exportar backup</button>
+      <button class="button button-quiet recent-export" id="recent-export-button" type="button">Exportar recentes (30 dias)</button>
+      <button class="button button-quiet import-open" id="import-button" type="button">Importar / Mesclar JSON</button>
+      <input id="import-file" type="file" accept=".json,application/json" hidden>
+    </div>
+  </header>
+
+  <div class="backup-warning" id="backup-warning" role="status" aria-live="polite" hidden>
+    <span>Há dados alterados desde o último backup.</span>
+    <button class="text-button" id="warning-export" type="button">Exportar agora</button>
+  </div>
+
+  <div class="app-layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-label">Sua chácara</div>
+      <nav class="nav" aria-label="Navegação principal">
+        <a href="#/inicio" data-route="inicio"><span aria-hidden="true">⌂</span> Início</a>
+        <a href="#/construcoes" data-route="construcoes"><span aria-hidden="true">⌂</span> Construções</a>
+        <a href="#/plantios" data-route="plantios"><span aria-hidden="true">♧</span> Plantios e Colheitas</a>
+        <a href="#/criacao" data-route="criacao"><span aria-hidden="true">♧</span> Criações</a>
+        <a href="#/financeiro" data-route="financeiro"><span aria-hidden="true">＄</span> Financeiro</a>
+        <a href="#/precos" data-route="precos"><span aria-hidden="true">◉</span> Economia e Preços</a>
+        <a href="#/planejamento" data-route="planejamento"><span aria-hidden="true">▦</span> Planejamento Anual</a>
+        <a href="#/saude" data-route="saude"><span aria-hidden="true">♡</span> Saúde e Movimento</a>
+      </nav>
+      <div class="sidebar-note">
+        <span class="offline-dot" aria-hidden="true"></span>
+        <span>Seus dados ficam neste dispositivo</span>
+      </div>
+    </aside>
+    <button class="sidebar-scrim" id="sidebar-scrim" type="button" aria-label="Fechar menu"></button>
+    <main id="main-content" class="main" tabindex="-1"></main>
+  </div>
+
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+  <dialog class="quick-dialog" id="quick-dialog" aria-labelledby="quick-title">
+    <div class="dialog-heading">
+      <div><p class="eyebrow">UM REGISTRO, SEM COMPLICAÇÃO</p><h2 id="quick-title">Registro rápido</h2></div>
+      <button class="icon-button" type="button" data-close-dialog aria-label="Fechar">×</button>
+    </div>
+    <div class="quick-tabs" role="tablist" aria-label="Tipo de registro">
+      <button type="button" class="quick-tab is-active" data-quick-type="movimentacao" role="tab" aria-selected="true">Movimentação</button>
+      <button type="button" class="quick-tab" data-quick-type="atividade" role="tab" aria-selected="false">Atividade</button>
+      <button type="button" class="quick-tab" data-quick-type="colheita" role="tab" aria-selected="false">Colheita / ovos</button>
+    </div>
+    <form id="quick-form" class="form-grid">
+      <div id="quick-fields"></div>
+      <div class="form-actions"><button class="button button-primary" type="submit">Salvar registro</button></div>
+    </form>
+  </dialog>
+
+  <script src="./app.js"></script>
+</body>
+</html>
