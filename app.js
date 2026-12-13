@@ -4,6 +4,8 @@
   const DB_KEY = "laboratorioChacaraDB";
   const BACKUP_KEY = "laboratorioChacaraLastBackupAt";
   const THEME_KEY = "laboratorioChacaraTheme";
+  const PROFILE_KEY = "laboratorioChacaraActiveProfile";
+  const USERS = ["Valmir", "Amanda"];
   const ZONES = ["Casa", "Curva de Nível 1", "Curva de Nível 2", "Curva de Nível 3", "Curva de Nível 4", "Galinheiro", "Pomar", "Poço / Irrigação", "Área Geral"];
   const CATEGORIES = ["Salário/Renda", "Alimentação/Mercado", "Insumos/Solo", "Construção", "Criação", "Venda de Produção", "Outros"];
   const COLLECTIONS = ["movimentacoes", "precosMercado", "plantios", "colheitas", "criacoes", "producaoAnimal", "construcoes", "atividadesFisicas", "fechamentosMensais"];
@@ -65,6 +67,9 @@
   }
 
   let db;
+  let activeUser = "";
+  let selectedWorkScope = "individual";
+  const userFilters = { movements: "todos", prices: "todos", plantings: "todos", harvests: "todos", animals: "todos", animalProduction: "todos", constructions: "todos", activities: "todos", closings: "todos" };
   let activeRoute = "inicio";
   let editingMovementId = null;
   let editingPriceId = null;
@@ -83,6 +88,74 @@
   let economyView = "precos";
   let selectedQuickType = "movimentacao";
   let toastTimer;
+
+  function creatorOf(record) {
+    return USERS.includes(record?.criadoPor) ? record.criadoPor : "Valmir";
+  }
+
+  function auditRecord(record, existing = null, selectedCreator = "") {
+    const creator = USERS.includes(selectedCreator)
+      ? selectedCreator
+      : existing ? creatorOf(existing) : activeUser;
+    return {
+      ...record,
+      criadoPor: USERS.includes(creator) ? creator : "Valmir",
+      ...(existing ? { atualizadoPor: activeUser } : { atualizadoPor: undefined }),
+      updatedAt: new Date().toISOString()
+    };
+  }
+
+  function creatorField(item = {}) {
+    if (!item.id) return "";
+    const owner = creatorOf(item);
+    const editNote = USERS.includes(item.atualizadoPor) ? ` · última edição por ${escapeHTML(item.atualizadoPor)}` : "";
+    return `<div class="field"><label>Responsável original${editNote}</label><select name="criadoPor" aria-label="Responsável original"><option value="Valmir" ${owner === "Valmir" ? "selected" : ""}>Valmir</option><option value="Amanda" ${owner === "Amanda" ? "selected" : ""}>Amanda</option></select></div>`;
+  }
+
+  function creatorBadge(item) {
+    const editor = USERS.includes(item?.atualizadoPor) ? ` · última edição por ${item.atualizadoPor}` : "";
+    const editLabel = USERS.includes(item?.atualizadoPor) ? `<small class="audit-editor">editado por ${escapeHTML(item.atualizadoPor)}</small>` : "";
+    return `<span class="record-audit"><span class="badge creator-badge" title="Criado por ${escapeHTML(creatorOf(item))}${escapeHTML(editor)}">${escapeHTML(creatorOf(item))}</span>${editLabel}</span>`;
+  }
+
+  function creatorFilterMarkup(key, label = "Usuário") {
+    const selected = userFilters[key] || "todos";
+    return `<div class="field"><label for="filter-user-${escapeHTML(key)}">${label}</label><select id="filter-user-${escapeHTML(key)}" data-creator-filter="${escapeHTML(key)}"><option value="todos" ${selected === "todos" ? "selected" : ""}>Todos</option><option value="Valmir" ${selected === "Valmir" ? "selected" : ""}>Valmir</option><option value="Amanda" ${selected === "Amanda" ? "selected" : ""}>Amanda</option></select></div>`;
+  }
+
+  function filterByCreator(rows, key) {
+    const selected = userFilters[key] || "todos";
+    return selected === "todos" ? rows : rows.filter((item) => creatorOf(item) === selected);
+  }
+
+  function bindCreatorFilters() {
+    $$("[data-creator-filter]").forEach((select) => select.addEventListener("change", (event) => {
+      userFilters[event.currentTarget.dataset.creatorFilter] = event.currentTarget.value;
+      render();
+    }));
+  }
+
+  function trackedHealthRows(rows) {
+    return rows.filter((item) => creatorOf(item) === activeUser);
+  }
+
+  function workMinutesForCurrentScope(rows) {
+    const workRows = rows.filter(isWork);
+    const scoped = selectedWorkScope === "couple" ? workRows : workRows.filter((item) => creatorOf(item) === activeUser);
+    return scoped.reduce((sum, item) => sum + activityMinutes(item), 0);
+  }
+
+  function workScopeControl(id = "work-scope") {
+    return `<label class="month-control work-scope-control" for="${id}">Horas da chácara <select id="${id}"><option value="individual" ${selectedWorkScope === "individual" ? "selected" : ""}>${escapeHTML(activeUser || "Valmir")} · individual</option><option value="couple" ${selectedWorkScope === "couple" ? "selected" : ""}>Casal · total</option></select></label>`;
+  }
+
+  function bindWorkScope(id, rerender) {
+    const select = $(`#${id}`);
+    if (select) select.addEventListener("change", (event) => {
+      selectedWorkScope = event.target.value;
+      rerender();
+    });
+  }
 
   function loadDB() {
     const raw = localStorage.getItem(DB_KEY);
@@ -334,7 +407,7 @@
     return [...filteredByMonth(db.colheitas, month).map(harvestEconomy), ...filteredByMonth(db.producaoAnimal, month).map(animalEconomy)]
       .filter((estimate) => estimate.stale).length;
   }
-  function healthStats(rows = db.atividadesFisicas.filter(dateInWeek)) {
+  function healthStats(rows = trackedHealthRows(db.atividadesFisicas.filter(dateInWeek))) {
     const aerobic = rows.reduce((sum, item) => sum + aerobicEquivalent(item), 0);
     const moderateMinutes = rows.filter((item) => intensityOf(item) === "moderada").reduce((sum, item) => sum + activityMinutes(item), 0);
     const vigorousMinutes = rows.filter((item) => intensityOf(item) === "vigorosa").reduce((sum, item) => sum + activityMinutes(item), 0);
@@ -399,12 +472,12 @@
     const month = $("#dashboard-month")?.value || monthNow();
     const metrics = monthMetrics(month);
     const weekActivities = db.atividadesFisicas.filter(dateInWeek);
-    const workMinutes = weekActivities.filter(isWork).reduce((sum, item) => sum + activityMinutes(item), 0);
-    const health = healthStats(weekActivities);
+    const workMinutes = workMinutesForCurrentScope(weekActivities);
+    const health = healthStats(trackedHealthRows(weekActivities));
     const weeklyGoal = Number(db.configuracoes.metaHorasSemanais) || 6;
     const aerobicGoal = Number(db.configuracoes.metaAerobicaSemanal) || 150;
     const strengthGoal = Number(db.configuracoes.metaFortalecimentoSemanal) || 2;
-    const recent = db.movimentacoes.filter((item) => item.data && item.data.slice(0, 7) === month).slice().sort((a, b) => b.data.localeCompare(a.data)).slice(0, 5);
+    const recent = filterByCreator(db.movimentacoes.filter((item) => item.data && item.data.slice(0, 7) === month), "movements").slice().sort((a, b) => b.data.localeCompare(a.data)).slice(0, 5);
     const activePlantings = db.plantios.filter((item) => normalize(item.status) !== "encerrado");
     const nextPlantings = activePlantings.filter((item) => item.previsaoColheita).slice().sort((a, b) => a.previsaoColheita.localeCompare(b.previsaoColheita)).slice(0, 4);
     const production = monthlyProduction(month);
@@ -417,7 +490,7 @@
     $("#main-content").innerHTML = `
       <div class="page-heading">
         <div><p class="eyebrow">VISÃO GERAL</p><h1>Bom trabalho, um passo de cada vez.</h1><p class="page-subtitle">Acompanhe o que acontece na chácara e cuide dos seus recursos com clareza.</p></div>
-        <label class="month-control" for="dashboard-month">Mês de referência <input id="dashboard-month" type="month" value="${escapeHTML(month)}"></label>
+        <div class="dashboard-controls"><label class="month-control" for="dashboard-month">Mês de referência <input id="dashboard-month" type="month" value="${escapeHTML(month)}"></label>${workScopeControl("dashboard-work-scope")}</div>
       </div>
       <div class="section-title"><h2>Resumo financeiro</h2><p>Movimentações realizadas no mês</p></div>
       <section class="metric-grid" aria-label="Resumo financeiro do mês">
@@ -446,9 +519,10 @@
           ${upcomingPlans.length ? `<div class="mini-list">${upcomingPlans.map((item) => `<div class="mini-row"><div><strong>${escapeHTML(item.title || "")}</strong><small>${escapeHTML(item.type)}${item.date ? ` · ${formatDate(item.date)}` : ""}</small></div><span>${item.cost ? money(item.cost) : ""}</span></div>`).join("")}</div>` : `<p class="empty-note">Nenhuma atividade programada neste mês. Você pode planejar marcos sem compromisso rígido.</p>`}
         </article>
       </section>
-      <div class="section-title"><h2>Movimentações recentes</h2><a class="inline-link" href="#/financeiro">Ver financeiro →</a></div>
-      <section class="panel"><div class="activity-list">${recent.length ? recent.map((item) => `<div class="activity-row"><div><p class="activity-title">${escapeHTML(item.descricao || item.categoria || "Movimentação")}</p><p class="activity-meta">${formatDate(item.data)} · ${item.origem === "chacara" ? "Chácara" : "Família"} · ${item.situacao === "prevista" ? "Prevista" : "Realizada"}</p></div><span class="activity-amount ${item.tipo === "entrada" ? "income" : "expense"}">${item.tipo === "entrada" ? "+" : "−"} ${money(item.valor)}</span></div>`).join("") : `<p class="empty-note">Ainda não há movimentações neste mês. Use <strong>Registro rápido</strong> para anotar uma entrada ou despesa.</p>`}</div></section>`;
+      <div class="section-title"><h2>Movimentações recentes</h2><div class="section-filter">${creatorFilterMarkup("movements")}</div><a class="inline-link" href="#/financeiro">Ver financeiro →</a></div>
+      <section class="panel"><div class="activity-list">${recent.length ? recent.map((item) => `<div class="activity-row"><div><p class="activity-title">${escapeHTML(item.descricao || item.categoria || "Movimentação")} ${creatorBadge(item)}</p><p class="activity-meta">${formatDate(item.data)} · ${item.origem === "chacara" ? "Chácara" : "Família"} · ${item.situacao === "prevista" ? "Prevista" : "Realizada"}</p></div><span class="activity-amount ${item.tipo === "entrada" ? "income" : "expense"}">${item.tipo === "entrada" ? "+" : "−"} ${money(item.valor)}</span></div>`).join("") : `<p class="empty-note">Ainda não há movimentações neste mês. Use <strong>Registro rápido</strong> para anotar uma entrada ou despesa.</p>`}</div></section>`;
     $("#dashboard-month").addEventListener("change", renderDashboard);
+    bindWorkScope("dashboard-work-scope", renderDashboard);
   }
 
   function movementForm(item = {}) {
@@ -465,6 +539,7 @@
         <div class="field"><label for="movement-status">Situação</label><select id="movement-status" name="situacao"><option value="realizada" ${item.situacao !== "prevista" ? "selected" : ""}>Realizada</option><option value="prevista" ${item.situacao === "prevista" ? "selected" : ""}>Prevista</option></select></div>
         <div class="field"><label for="movement-value">Valor (R$)</label><input id="movement-value" name="valor" type="number" min="0.01" step="0.01" inputmode="decimal" required placeholder="0,00" value="${escapeHTML(item.valor ?? "")}"></div>
         <div class="field full"><label for="movement-description">Descrição</label><input id="movement-description" name="descricao" maxlength="160" placeholder="Ex.: compra de sementes" value="${escapeHTML(item.descricao || "")}"></div>
+        ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit">${editing ? "Salvar alterações" : "Adicionar movimentação"}</button></div>
       </form>
     </section>`;
@@ -477,6 +552,7 @@
     let records = db.movimentacoes.filter((item) => String(item.data || "").slice(0, 7) === month);
     if (origin) records = records.filter((item) => item.origem === origin);
     if (situation) records = records.filter((item) => item.situacao === situation);
+    records = filterByCreator(records, "movements");
     records.sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
     const edit = db.movimentacoes.find((item) => item.id === editingMovementId) || {};
     $("#main-content").innerHTML = `
@@ -487,14 +563,16 @@
             <div class="field"><label for="finance-month">Mês</label><input id="finance-month" type="month" value="${escapeHTML(month)}"></div>
             <div class="field"><label for="finance-origin">Origem</label><select id="finance-origin"><option value="">Todas</option><option value="familia" ${origin === "familia" ? "selected" : ""}>Família</option><option value="chacara" ${origin === "chacara" ? "selected" : ""}>Chácara</option></select></div>
             <div class="field"><label for="finance-situation">Situação</label><select id="finance-situation"><option value="">Todas</option><option value="realizada" ${situation === "realizada" ? "selected" : ""}>Realizada</option><option value="prevista" ${situation === "prevista" ? "selected" : ""}>Prevista</option></select></div>
+            ${creatorFilterMarkup("movements")}
           </div>
-          <div class="record-list">${records.length ? records.map((item) => `<article class="record-card"><div><h3>${escapeHTML(item.descricao || item.categoria)}</h3><p>${formatDate(item.data)} · ${escapeHTML(item.categoria)} · ${item.origem === "chacara" ? "Chácara" : "Família"}${item.zona ? ` · ${escapeHTML(item.zona)}` : ""}</p><span class="badge ${item.situacao === "prevista" ? "planned" : ""}">${item.situacao === "prevista" ? "Prevista" : "Realizada"}</span></div><strong class="record-value ${item.tipo === "entrada" ? "positive" : ""}">${item.tipo === "entrada" ? "+" : "−"} ${money(item.valor)}</strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-movement="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-movement="${escapeHTML(item.id)}">Excluir</button></div></article>`).join("") : `<p class="empty-note">Nenhum lançamento corresponde a esses filtros.</p>`}</div>
+          <div class="record-list">${records.length ? records.map((item) => `<article class="record-card"><div><h3>${escapeHTML(item.descricao || item.categoria)} ${creatorBadge(item)}</h3><p>${formatDate(item.data)} · ${escapeHTML(item.categoria)} · ${item.origem === "chacara" ? "Chácara" : "Família"}${item.zona ? ` · ${escapeHTML(item.zona)}` : ""}</p><span class="badge ${item.situacao === "prevista" ? "planned" : ""}">${item.situacao === "prevista" ? "Prevista" : "Realizada"}</span></div><strong class="record-value ${item.tipo === "entrada" ? "positive" : ""}">${item.tipo === "entrada" ? "+" : "−"} ${money(item.valor)}</strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-movement="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-movement="${escapeHTML(item.id)}">Excluir</button></div></article>`).join("") : `<p class="empty-note">Nenhum lançamento corresponde a esses filtros.</p>`}</div>
         </section>
       </div>`;
     $("#movement-form").addEventListener("submit", saveMovement);
     $("#finance-month").addEventListener("change", renderFinance);
     $("#finance-origin").addEventListener("change", renderFinance);
     $("#finance-situation").addEventListener("change", renderFinance);
+    bindCreatorFilters();
     $("#cancel-movement-edit")?.addEventListener("click", () => { editingMovementId = null; renderFinance(); });
     $$("[data-edit-movement]").forEach((button) => button.addEventListener("click", () => { editingMovementId = button.dataset.editMovement; renderFinance(); window.scrollTo({ top: 0, behavior: "smooth" }); }));
     $$("[data-delete-movement]").forEach((button) => button.addEventListener("click", () => deleteMovement(button.dataset.deleteMovement)));
@@ -509,7 +587,7 @@
     const record = { ...(existing || {}), ...Object.fromEntries(formData.entries()) };
     record.valor = Number(record.valor);
     record.id = id;
-    record.updatedAt = new Date().toISOString();
+    Object.assign(record, auditRecord(record, existing, form.elements.criadoPor?.value));
     if (!record.zona) delete record.zona;
     if (!record.plantioId) delete record.plantioId;
     if (existing) db.movimentacoes = db.movimentacoes.map((item) => item.id === id ? record : item);
@@ -539,6 +617,7 @@
         <div class="field"><label for="price-store">Estabelecimento</label><input id="price-store" name="estabelecimento" maxlength="100" placeholder="Nome do mercado" value="${escapeHTML(item.estabelecimento || "")}"></div>
         <div class="field"><label for="price-date">Data da consulta</label><input id="price-date" name="dataConsulta" type="date" required value="${escapeHTML(item.dataConsulta || (item.id ? "" : today()))}"></div>
         <div class="field full"><label for="price-notes">Observações</label><textarea id="price-notes" name="observacoes" maxlength="500" placeholder="Marca, qualidade, promoção...">${escapeHTML(item.observacoes || "")}</textarea></div>
+        ${creatorField(item)}
         <p class="form-note">Exemplos sem preço são apenas lembretes editáveis. Preencha o valor observado na sua região.</p>
         <div class="form-actions"><button class="button button-primary" type="submit">${item.id ? "Salvar alterações" : "Salvar preço"}</button></div>
       </form>
@@ -566,20 +645,22 @@
       return;
     }
     const edit = db.precosMercado.find((item) => item.id === editingPriceId) || {};
-    const records = db.precosMercado.slice().sort((a, b) => String(b.dataConsulta || "").localeCompare(String(a.dataConsulta || "")));
+    const records = filterByCreator(db.precosMercado.slice(), "prices").sort((a, b) => String(b.dataConsulta || "").localeCompare(String(a.dataConsulta || "")));
     $("#main-content").innerHTML = `
       <div class="page-heading"><div><p class="eyebrow">REFERÊNCIAS DA REGIÃO</p><h1>Economia e Preços</h1><p class="page-subtitle">Guarde valores observados e identifique quando está na hora de consultar novamente.</p></div></div>
       ${economyNavigation()}
+      <div class="filters user-filter-row">${creatorFilterMarkup("prices")}</div>
       <div class="finance-layout">${priceForm(edit)}
         <section class="panel list-panel"><div class="panel-heading"><div><h2>Preços de referência</h2><p>${records.length} produto(s) acompanhado(s)</p></div></div>
           <div class="price-topline">Os preços são referências locais. Um alerta aparece quando a consulta tem mais de 60 dias.</div>
           <div class="record-list">${records.length ? records.map((item) => {
             const stale = Boolean(item.dataConsulta) && !dateIsRecent(item.dataConsulta, 60);
-            return `<article class="record-card"><div><h3>${escapeHTML(item.produto)} ${stale ? `<span class="badge stale">Consultar novamente</span>` : ""}</h3><p>${escapeHTML(item.estabelecimento || "Estabelecimento não informado")} · ${item.dataConsulta ? `Consultado em ${formatDate(item.dataConsulta)}` : "Consulta não registrada"}</p>${item.observacoes ? `<p>${escapeHTML(item.observacoes)}</p>` : ""}</div><strong class="record-value">${item.preco === null || item.preco === "" || item.preco === undefined ? "—" : money(item.preco)}<small> / ${escapeHTML(item.unidade || "unid.")}</small></strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-price="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-price="${escapeHTML(item.id)}">Excluir</button></div></article>`;
+            return `<article class="record-card"><div><h3>${escapeHTML(item.produto)} ${creatorBadge(item)} ${stale ? `<span class="badge stale">Consultar novamente</span>` : ""}</h3><p>${escapeHTML(item.estabelecimento || "Estabelecimento não informado")} · ${item.dataConsulta ? `Consultado em ${formatDate(item.dataConsulta)}` : "Consulta não registrada"}</p>${item.observacoes ? `<p>${escapeHTML(item.observacoes)}</p>` : ""}</div><strong class="record-value">${item.preco === null || item.preco === "" || item.preco === undefined ? "—" : money(item.preco)}<small> / ${escapeHTML(item.unidade || "unid.")}</small></strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-price="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-price="${escapeHTML(item.id)}">Excluir</button></div></article>`;
           }).join("") : `<p class="empty-note">Ainda não há preços de referência cadastrados.</p>`}</div>
         </section>
       </div>`;
     bindEconomyNavigation();
+    bindCreatorFilters();
     $("#price-form").addEventListener("submit", savePrice);
     $("#cancel-price-edit")?.addEventListener("click", () => { editingPriceId = null; renderPrices(); });
     $$("[data-edit-price]").forEach((button) => button.addEventListener("click", () => { editingPriceId = button.dataset.editPrice; renderPrices(); window.scrollTo({ top: 0, behavior: "smooth" }); }));
@@ -593,8 +674,8 @@
     const data = Object.fromEntries(new FormData(form).entries());
     data.id = id;
     data.preco = data.preco === "" ? null : Number(data.preco);
-    data.updatedAt = new Date().toISOString();
     const old = db.precosMercado.find((item) => item.id === id);
+    Object.assign(data, auditRecord(data, old, $("#price-form").elements.criadoPor?.value));
     if (old) db.precosMercado = db.precosMercado.map((item) => item.id === id ? data : item);
     else db.precosMercado.push(data);
     saveDB();
@@ -629,9 +710,9 @@
       origem: "chacara",
       situacao: "realizada",
       vinculoTipo: linkType,
-      vinculoId: record.id,
-      updatedAt: new Date().toISOString()
+      vinculoId: record.id
     };
+    Object.assign(movement, auditRecord(movement, existing, existing ? creatorOf(existing) : activeUser));
     if (existing) db.movimentacoes = db.movimentacoes.map((item) => item.id === existing.id ? movement : item);
     else db.movimentacoes.push(movement);
     return movement.id;
@@ -655,6 +736,7 @@
         <div class="field"><label for="plant-status">Status</label><select id="plant-status" name="status"><option ${item.status === "Planejado" ? "selected" : ""}>Planejado</option><option ${!item.status || item.status === "Em desenvolvimento" ? "selected" : ""}>Em desenvolvimento</option><option ${item.status === "Colhendo" ? "selected" : ""}>Colhendo</option><option ${item.status === "Encerrado" ? "selected" : ""}>Encerrado</option></select></div>
         <div class="field full"><label class="checkbox-field"><input name="lancarCustoFinanceiro" type="checkbox" value="true" ${item.financeiroCustoId ? "checked" : ""}> Lançar / atualizar o custo inicial como despesa da chácara no Financeiro</label></div>
         <div class="field full"><label for="plant-notes">Observações do solo / manejo</label><textarea id="plant-notes" name="observacoes" maxlength="1000" placeholder="Solo, adubação, irrigação e cuidados">${escapeHTML(item.observacoes || "")}</textarea></div>
+        ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit">${editing ? "Salvar plantio" : "Adicionar plantio"}</button></div>
       </form>
     </section>`;
@@ -676,6 +758,7 @@
         <div class="field"><label for="harvest-stored">Armazenada</label><input id="harvest-stored" name="quantidadeArmazenada" type="number" min="0" step="0.01" value="${escapeHTML(item.quantidadeArmazenada ?? 0)}"></div>
         <div class="field"><label for="harvest-loss">Perdida</label><input id="harvest-loss" name="quantidadePerdida" type="number" min="0" step="0.01" value="${escapeHTML(item.quantidadePerdida ?? 0)}"></div>
         <div class="field full"><label class="checkbox-field"><input name="lancarVendaFinanceiro" type="checkbox" value="true" ${item.financeiroVendaId || item.lancarVendaFinanceiro ? "checked" : ""}> Lançar / atualizar o valor vendido como receita da chácara no Financeiro</label></div>
+        ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit" ${db.plantios.length ? "" : "disabled"}>${editing ? "Salvar colheita" : "Salvar colheita"}</button></div>
       </form>
     </section>`;
@@ -684,7 +767,8 @@
   function renderPlantings() {
     const editingPlant = db.plantios.find((item) => item.id === editingPlantId) || {};
     const editingHarvest = db.colheitas.find((item) => item.id === editingHarvestId) || {};
-    const harvests = db.colheitas.slice().sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const harvests = filterByCreator(db.colheitas.slice(), "harvests").sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const plants = filterByCreator(db.plantios.slice(), "plantings");
     const active = db.plantios.filter((item) => normalize(item.status) !== "encerrado");
     const totalSales = db.colheitas.reduce((sum, item) => sum + Number(item.valorVenda || 0), 0);
     const totalSavings = db.colheitas.reduce((sum, item) => sum + harvestEconomy(item).amount, 0);
@@ -699,12 +783,13 @@
         <article class="metric-card"><p class="metric-label">Economia familiar estimada</p><p class="metric-value positive">${money(totalSavings)}</p></article>
       </section>
       <div class="module-layout">${plantForm(editingPlant)}${harvestForm(editingHarvest)}</div>
-      <div class="section-title"><h2>Lotes de plantio</h2><p>${db.plantios.length} lote(s) cadastrados</p></div>
-      <section class="plant-card-grid">${db.plantios.length ? db.plantios.map(renderPlantCard).join("") : `<p class="empty-note">Ainda não há plantios. Cadastre o primeiro lote acima.</p>`}</section>
-      <div class="section-title"><h2>Histórico de colheitas</h2><p>${harvests.length} registro(s)</p></div>
+      <div class="section-title"><h2>Lotes de plantio</h2><div class="section-filter">${creatorFilterMarkup("plantings")}</div><p>${plants.length} lote(s) cadastrados</p></div>
+      <section class="plant-card-grid">${plants.length ? plants.map(renderPlantCard).join("") : `<p class="empty-note">Ainda não há plantios para este filtro. Cadastre o primeiro lote acima.</p>`}</section>
+      <div class="section-title"><h2>Histórico de colheitas</h2><div class="section-filter">${creatorFilterMarkup("harvests")}</div><p>${harvests.length} registro(s)</p></div>
       <section class="panel"><div class="record-list">${harvests.length ? harvests.map(renderHarvestRow).join("") : `<p class="empty-note">As colheitas registradas aparecerão aqui.</p>`}</div></section>`;
     $("#plant-form").addEventListener("submit", savePlant);
     $("#harvest-form").addEventListener("submit", saveHarvest);
+    bindCreatorFilters();
     $("#cancel-plant-edit")?.addEventListener("click", () => { editingPlantId = null; renderPlantings(); });
     $("#cancel-harvest-edit")?.addEventListener("click", () => { editingHarvestId = null; renderPlantings(); });
     $$("[data-edit-plant]").forEach((button) => button.addEventListener("click", () => { editingPlantId = button.dataset.editPlant; renderPlantings(); }));
@@ -731,7 +816,7 @@
     const costPerUnit = produced ? cost / produced : 0;
     const warning = harvests.some((item) => harvestEconomy(item).stale);
     return `<article class="panel plant-card">
-      <div class="plant-card-heading"><div><span class="badge">${escapeHTML(plant.status || "Em desenvolvimento")}</span><h3>${escapeHTML(plant.cultura || "Plantio")}${plant.variedade ? ` <small>· ${escapeHTML(plant.variedade)}</small>` : ""}</h3><p>${escapeHTML(plant.zona || "Zona não informada")} · ${escapeHTML(plant.areaM2 || 0)} m² · plantado ${formatDate(plant.dataPlantio)}</p></div><strong class="plant-next-date">${plant.previsaoColheita ? `Previsto ${formatDate(plant.previsaoColheita)}` : "Sem previsão"}</strong></div>
+      <div class="plant-card-heading"><div><span class="badge">${escapeHTML(plant.status || "Em desenvolvimento")}</span> ${creatorBadge(plant)}<h3>${escapeHTML(plant.cultura || "Plantio")}${plant.variedade ? ` <small>· ${escapeHTML(plant.variedade)}</small>` : ""}</h3><p>${escapeHTML(plant.zona || "Zona não informada")} · ${escapeHTML(plant.areaM2 || 0)} m² · plantado ${formatDate(plant.dataPlantio)}</p></div><strong class="plant-next-date">${plant.previsaoColheita ? `Previsto ${formatDate(plant.previsaoColheita)}` : "Sem previsão"}</strong></div>
       <div class="plant-stat-grid"><div><small>Custo total</small><strong>${money(cost)}</strong></div><div><small>Produção</small><strong>${produced.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}</strong></div><div><small>Custo / unidade</small><strong>${produced ? money(costPerUnit) : "—"}</strong></div><div><small>Perdas</small><strong>${produced ? `${(lost / produced * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%` : "—"}</strong></div><div><small>Vendas</small><strong>${money(sales)}</strong></div><div><small>Economia da família</small><strong>${money(savings)} ${warning ? `<span class="stale-inline" title="Preço de referência com mais de 60 dias">⚠ preço antigo</span>` : ""}</strong></div></div>
       <p class="plant-hours">Trabalho acumulado: ${(initialHours + loggedHours).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} h${plant.observacoes ? ` · ${escapeHTML(plant.observacoes)}` : ""}</p>
       <div class="record-actions"><button class="button button-secondary small" type="button" data-edit-plant="${escapeHTML(plant.id)}">Editar</button><button class="button button-secondary small" type="button" data-add-harvest="${escapeHTML(plant.id)}">Registrar colheita</button><button class="button button-danger small" type="button" data-delete-plant="${escapeHTML(plant.id)}">Excluir</button></div>
@@ -748,7 +833,7 @@
       `Armazenado ${Number(item.quantidadeArmazenada || 0)}`,
       `Perda ${Number(item.quantidadePerdida || 0)}`
     ].join(" · ");
-    return `<article class="record-card"><div><h3>${escapeHTML(plant?.cultura || item.cultura || "Plantio removido")} · ${formatDate(item.data)}</h3><p>${Number(item.quantidade || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ${escapeHTML(item.unidade || "")} · ${destination}</p><p>Economia familiar estimada: ${money(estimate.amount)}${estimate.stale ? " · ⚠ preço de referência com mais de 60 dias" : ""}</p></div><strong class="record-value">${money(item.valorVenda || 0)}<small> em vendas</small></strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-harvest="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-harvest="${escapeHTML(item.id)}">Excluir</button></div></article>`;
+    return `<article class="record-card"><div><h3>${escapeHTML(plant?.cultura || item.cultura || "Plantio removido")} · ${formatDate(item.data)} ${creatorBadge(item)}</h3><p>${Number(item.quantidade || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ${escapeHTML(item.unidade || "")} · ${destination}</p><p>Economia familiar estimada: ${money(estimate.amount)}${estimate.stale ? " · ⚠ preço de referência com mais de 60 dias" : ""}</p></div><strong class="record-value">${money(item.valorVenda || 0)}<small> em vendas</small></strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-harvest="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-harvest="${escapeHTML(item.id)}">Excluir</button></div></article>`;
   }
 
   function savePlant(event) {
@@ -757,7 +842,7 @@
     const values = Object.fromEntries(new FormData(form).entries());
     const id = form.dataset.id || uid();
     const old = db.plantios.find((item) => item.id === id);
-    const record = {
+    const record = auditRecord({
       ...(old || {}),
       ...values,
       id,
@@ -765,8 +850,7 @@
       quantidadePlantada: Number(values.quantidadePlantada || 0),
       custoInicial: Number(values.custoInicial || 0),
       horasTrabalho: Number(values.horasTrabalho || 0),
-      updatedAt: new Date().toISOString()
-    };
+    }, old, values.criadoPor);
     delete record.lancarCustoFinanceiro;
     if (values.lancarCustoFinanceiro === "true") {
       record.financeiroCustoId = syncLinkedMovement(record, "plantio-custo-inicial", {
@@ -795,7 +879,7 @@
     }
     const id = form.dataset.id || uid();
     const old = db.colheitas.find((item) => item.id === id);
-    const record = {
+    const record = auditRecord({
       ...(old || {}),
       ...values,
       id,
@@ -807,8 +891,7 @@
       quantidadeArmazenada: Number(values.quantidadeArmazenada || 0),
       quantidadePerdida: Number(values.quantidadePerdida || 0),
       lancarVendaFinanceiro: values.lancarVendaFinanceiro === "true",
-      updatedAt: new Date().toISOString()
-    };
+    }, old, values.criadoPor);
     if (record.lancarVendaFinanceiro) {
       record.financeiroVendaId = syncLinkedMovement(record, "colheita-venda", {
         data: record.data, tipo: "entrada", categoria: "Venda de Produção",
@@ -832,7 +915,9 @@
     }
     if (!window.confirm("Excluir este plantio? Lançamentos financeiros vinculados permanecerão no Financeiro.")) return;
     db.plantios = db.plantios.filter((item) => item.id !== id);
-    db.movimentacoes = db.movimentacoes.map((item) => item.plantioId === id ? { ...item, plantioId: undefined, vinculoTipo: undefined, vinculoId: undefined } : item);
+    db.movimentacoes = db.movimentacoes.map((item) => item.plantioId === id
+      ? auditRecord({ ...item, plantioId: undefined, vinculoTipo: undefined, vinculoId: undefined }, item, creatorOf(item))
+      : item);
     saveDB();
     renderPlantings();
     showToast("Plantio excluído.");
@@ -858,6 +943,7 @@
         <div class="field"><label for="creation-zone">Zona</label><select id="creation-zone" name="zona" required>${(db.configuracoes.zonasChacara || ZONES).map((zone) => `<option value="${escapeHTML(zone)}" ${item.zona === zone ? "selected" : ""}>${escapeHTML(zone)}</option>`).join("")}</select></div>
         <div class="field"><label for="creation-status">Status</label><select id="creation-status" name="status"><option ${item.status === "Planejada" ? "selected" : ""}>Planejada</option><option ${!item.status || item.status === "Ativa" ? "selected" : ""}>Ativa</option><option ${item.status === "Encerrada" ? "selected" : ""}>Encerrada</option></select></div>
         <div class="field full"><label for="creation-notes">Observações</label><textarea id="creation-notes" name="observacoes" maxlength="1000" placeholder="Raça, cuidados, manejo...">${escapeHTML(item.observacoes || "")}</textarea></div>
+        ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit">${editing ? "Salvar criação" : "Adicionar criação"}</button></div>
       </form>
     </section>`;
@@ -884,6 +970,7 @@
         <div class="field full"><p class="form-note">Alimento produzido na chácara é registrado apenas como transferência interna e não cria uma despesa financeira.</p></div>
         <div class="field"><label class="checkbox-field"><input name="lancarVendaFinanceiro" type="checkbox" value="true" ${item.financeiroVendaId || item.lancarVendaFinanceiro ? "checked" : ""}> Lançar venda no Financeiro</label></div>
         <div class="field"><label class="checkbox-field"><input name="lancarCustoFinanceiro" type="checkbox" value="true" ${item.financeiroCustoId || item.lancarCustoFinanceiro ? "checked" : ""}> Lançar custo externo no Financeiro</label></div>
+        ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit" ${db.criacoes.length ? "" : "disabled"}>${editing ? "Salvar produção" : "Salvar produção"}</button></div>
       </form>
     </section>`;
@@ -907,7 +994,8 @@
     selectedAnimalMonth = month;
     const editingCreation = db.criacoes.find((item) => item.id === editingCreationId) || {};
     const editingProduction = db.producaoAnimal.find((item) => item.id === editingAnimalProductionId) || {};
-    const productions = filteredByMonth(db.producaoAnimal, month).slice().sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const productions = filterByCreator(filteredByMonth(db.producaoAnimal, month).slice(), "animalProduction").sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const creations = filterByCreator(db.criacoes, "animals");
     const productionGroups = groupAnimalProduction(productions);
     const cost = productions.reduce((sum, item) => sum + Number(item.custoExterno || 0), 0);
     const savings = productions.reduce((sum, item) => sum + animalEconomy(item).amount, 0);
@@ -921,13 +1009,14 @@
         <article class="metric-card"><p class="metric-label">Receita de vendas</p><p class="metric-value">${money(sales)}</p></article>
       </section>
       <div class="module-layout">${creationForm(editingCreation)}${animalProductionForm(editingProduction)}</div>
-      <div class="section-title"><h2>Criações cadastradas</h2><p>${db.criacoes.length} lote(s)</p></div>
-      <section class="plant-card-grid">${db.criacoes.length ? db.criacoes.map(renderCreationCard).join("") : `<p class="empty-note">Cadastre a primeira criação para registrar sua produção.</p>`}</section>
-      <div class="section-title"><h2>Produção e manejo no período</h2><p>${productions.length} registro(s)</p></div>
+      <div class="section-title"><h2>Criações cadastradas</h2><div class="section-filter">${creatorFilterMarkup("animals")}</div><p>${creations.length} lote(s)</p></div>
+      <section class="plant-card-grid">${creations.length ? creations.map(renderCreationCard).join("") : `<p class="empty-note">Cadastre a primeira criação para registrar sua produção.</p>`}</section>
+      <div class="section-title"><h2>Produção e manejo no período</h2><div class="section-filter">${creatorFilterMarkup("animalProduction")}</div><p>${productions.length} registro(s)</p></div>
       <section class="panel"><div class="record-list">${productions.length ? productions.map(renderAnimalProductionRow).join("") : `<p class="empty-note">A produção registrada aparecerá aqui.</p>`}</div></section>`;
     $("#creation-form").addEventListener("submit", saveCreation);
     $("#animal-production-form").addEventListener("submit", saveAnimalProduction);
     $("#animal-month").addEventListener("change", (event) => renderAnimals(event.target.value));
+    bindCreatorFilters();
     $("#cancel-creation-edit")?.addEventListener("click", () => { editingCreationId = null; renderAnimals(selectedAnimalMonth); });
     $("#cancel-animal-edit")?.addEventListener("click", () => { editingAnimalProductionId = null; renderAnimals(selectedAnimalMonth); });
     $$("[data-edit-creation]").forEach((button) => button.addEventListener("click", () => { editingCreationId = button.dataset.editCreation; renderAnimals(selectedAnimalMonth); }));
@@ -952,7 +1041,7 @@
     const groupedProduction = groupAnimalProduction(production);
     const productionSummary = groupedProduction.map((group) => `${group.quantidade.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ${escapeHTML(group.unidade)} ${escapeHTML(group.produto)}`);
     const costGroups = groupedProduction.map((group) => `${escapeHTML(group.produto)} / ${escapeHTML(group.unidade)}: ${group.quantidade ? money(group.custo / group.quantidade) : "—"}`);
-    return `<article class="panel plant-card"><div class="plant-card-heading"><div><span class="badge">${escapeHTML(item.status || "Ativa")}</span><h3>${escapeHTML(item.tipoCriacao || "Criação")}</h3><p>${escapeHTML(item.quantidadeAnimais || 0)} animais · ${escapeHTML(item.zona || "Zona não informada")} · início ${formatDate(item.dataInicio)}</p></div></div>
+    return `<article class="panel plant-card"><div class="plant-card-heading"><div><span class="badge">${escapeHTML(item.status || "Ativa")}</span> ${creatorBadge(item)}<h3>${escapeHTML(item.tipoCriacao || "Criação")}</h3><p>${escapeHTML(item.quantidadeAnimais || 0)} animais · ${escapeHTML(item.zona || "Zona não informada")} · início ${formatDate(item.dataInicio)}</p></div></div>
       <div class="plant-stat-grid"><div><small>Produção acumulada</small><strong>${productionSummary.join(" · ") || "—"}</strong></div><div><small>Custo externo total</small><strong>${money(externalCosts)}</strong></div><div><small>Economia familiar</small><strong>${money(savings)}</strong></div><div><small>Receita de vendas</small><strong>${money(sales)}</strong></div><div><small>Minutos de manejo nos registros</small><strong>${productionMinutes}</strong></div><div><small>Atividades vinculadas</small><strong>${linkedActivityMinutes} min</strong></div></div>
       <p class="plant-hours">Custo por unidade: ${costGroups.join(" · ") || "sem produção registrada"}.</p>
       ${item.observacoes ? `<p class="plant-hours">${escapeHTML(item.observacoes)}</p>` : ""}
@@ -964,7 +1053,7 @@
     const creation = db.criacoes.find((entry) => entry.id === item.criacaoId);
     const estimate = animalEconomy(item);
     const unitCost = Number(item.quantidade) ? Number(item.custoExterno || 0) / Number(item.quantidade) : 0;
-    return `<article class="record-card"><div><h3>${escapeHTML(item.produto || "Produção")} · ${formatDate(item.data)}</h3><p>${escapeHTML(creation?.tipoCriacao || "Criação removida")} · ${Number(item.quantidade || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ${escapeHTML(item.unidade || "")} · Custo externo ${money(item.custoExterno || 0)} (${money(unitCost)} / unidade)</p><p>Família ${Number(item.consumoFamilia || 0)} · Vendido ${Number(item.quantidadeVendida || 0)} · Armazenado ${Number(item.quantidadeArmazenada || 0)} · Perda ${Number(item.quantidadePerdida || 0)}</p><p>Economia da família ${money(estimate.amount)}${estimate.stale ? " · ⚠ preço de referência com mais de 60 dias" : ""} · Alimento próprio transferido ${Number(item.alimentoProprioQuantidade || 0)} · Manejo ${Number(item.minutosManejo || 0)} min</p></div><strong class="record-value">${money(item.valorVenda || 0)}<small> em vendas</small></strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-animal-production="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-animal-production="${escapeHTML(item.id)}">Excluir</button></div></article>`;
+    return `<article class="record-card"><div><h3>${escapeHTML(item.produto || "Produção")} · ${formatDate(item.data)} ${creatorBadge(item)}</h3><p>${escapeHTML(creation?.tipoCriacao || "Criação removida")} · ${Number(item.quantidade || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ${escapeHTML(item.unidade || "")} · Custo externo ${money(item.custoExterno || 0)} (${money(unitCost)} / unidade)</p><p>Família ${Number(item.consumoFamilia || 0)} · Vendido ${Number(item.quantidadeVendida || 0)} · Armazenado ${Number(item.quantidadeArmazenada || 0)} · Perda ${Number(item.quantidadePerdida || 0)}</p><p>Economia da família ${money(estimate.amount)}${estimate.stale ? " · ⚠ preço de referência com mais de 60 dias" : ""} · Alimento próprio transferido ${Number(item.alimentoProprioQuantidade || 0)} · Manejo ${Number(item.minutosManejo || 0)} min</p></div><strong class="record-value">${money(item.valorVenda || 0)}<small> em vendas</small></strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-animal-production="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-animal-production="${escapeHTML(item.id)}">Excluir</button></div></article>`;
   }
 
   function saveCreation(event) {
@@ -973,7 +1062,7 @@
     const values = Object.fromEntries(new FormData(form).entries());
     const id = form.dataset.id || uid();
     const old = db.criacoes.find((item) => item.id === id);
-    const record = { ...(old || {}), ...values, id, quantidadeAnimais: Number(values.quantidadeAnimais), updatedAt: new Date().toISOString() };
+    const record = auditRecord({ ...(old || {}), ...values, id, quantidadeAnimais: Number(values.quantidadeAnimais) }, old, values.criadoPor);
     if (old) db.criacoes = db.criacoes.map((item) => item.id === id ? record : item);
     else db.criacoes.push(record);
     saveDB();
@@ -994,7 +1083,7 @@
     }
     const id = form.dataset.id || uid();
     const old = db.producaoAnimal.find((item) => item.id === id);
-    const record = {
+    const record = auditRecord({
       ...(old || {}),
       ...values,
       id,
@@ -1008,9 +1097,8 @@
       alimentoProprioQuantidade: Number(values.alimentoProprioQuantidade || 0),
       minutosManejo: Number(values.minutosManejo || 0),
       lancarVendaFinanceiro: values.lancarVendaFinanceiro === "true",
-      lancarCustoFinanceiro: values.lancarCustoFinanceiro === "true",
-      updatedAt: new Date().toISOString()
-    };
+      lancarCustoFinanceiro: values.lancarCustoFinanceiro === "true"
+    }, old, values.criadoPor);
     if (record.lancarVendaFinanceiro) {
       record.financeiroVendaId = syncLinkedMovement(record, "producao-animal-venda", {
         data: record.data, tipo: "entrada", categoria: "Venda de Produção",
@@ -1076,6 +1164,7 @@
         <div class="field"><label for="activity-intensity">Intensidade</label><select id="activity-intensity" name="intensidade"><option value="leve" ${item.intensidade === "leve" ? "selected" : ""}>Leve · 0× na meta aeróbica</option><option value="moderada" ${!item.intensidade || item.intensidade === "moderada" ? "selected" : ""}>Moderada · 1×</option><option value="vigorosa" ${item.intensidade === "vigorosa" ? "selected" : ""}>Vigorosa · 2×</option></select></div>
         <div class="field"><label class="checkbox-field"><input name="fortalecimento" type="checkbox" value="true" ${item.fortalecimento ? "checked" : ""}> Contou como fortalecimento muscular</label></div>
         <p class="form-note">O fortalecimento é contado como dia separado e não acrescenta minutos aeróbicos. Tarefas lançadas aqui contam uma vez nas horas da chácara.</p>
+        ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit">${editing ? "Salvar tarefa" : "Registrar tarefa"}</button></div>
       </form>
     </section>`;
@@ -1103,13 +1192,15 @@
         : item.vinculoTipo === "construcao"
           ? db.construcoes.find((building) => building.id === item.vinculoId)?.nome || "Construção"
           : "";
-    return `<article class="record-card"><div><h3>${escapeHTML(item.tarefa || "Tarefa")} · ${formatDate(item.data)}</h3><p>${activityMinutes(item)} min ativos · Intensidade ${escapeHTML(kind)} · ${aerobicEquivalent(item)} min equivalentes${item.fortalecimento ? " · Fortalecimento" : ""}${link ? ` · ${escapeHTML(link)}` : ""}</p></div><strong class="record-value">${isWork(item) ? "Chácara" : "Atividade"}</strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-activity="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-activity="${escapeHTML(item.id)}">Excluir</button></div></article>`;
+    return `<article class="record-card"><div><h3>${escapeHTML(item.tarefa || "Tarefa")} · ${formatDate(item.data)} ${creatorBadge(item)}</h3><p>${activityMinutes(item)} min ativos · Intensidade ${escapeHTML(kind)} · ${aerobicEquivalent(item)} min equivalentes${item.fortalecimento ? " · Fortalecimento" : ""}${link ? ` · ${escapeHTML(link)}` : ""}</p></div><strong class="record-value">${isWork(item) ? "Chácara" : "Atividade"}</strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-activity="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-activity="${escapeHTML(item.id)}">Excluir</button></div></article>`;
   }
 
   function renderHealth(month = selectedHealthMonth) {
     selectedHealthMonth = month;
-    const weekly = db.atividadesFisicas.filter(dateInWeek);
-    const monthRows = filteredByMonth(db.atividadesFisicas, month).slice().sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const weekly = trackedHealthRows(db.atividadesFisicas.filter(dateInWeek));
+    const monthRows = trackedHealthRows(filteredByMonth(db.atividadesFisicas, month)).slice().sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const listedActivities = filterByCreator(filteredByMonth(db.atividadesFisicas, month).slice(), "activities").sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const workMinutes = workMinutesForCurrentScope(db.atividadesFisicas.filter(dateInWeek));
     const stats = healthStats(weekly);
     const aerobicGoal = Number(db.configuracoes.metaAerobicaSemanal) || 150;
     const strengthGoal = Number(db.configuracoes.metaFortalecimentoSemanal) || 2;
@@ -1119,7 +1210,8 @@
     const editing = db.atividadesFisicas.find((item) => item.id === editingActivityId) || {};
     const progressMessage = progress >= 1 ? "Meta da semana alcançada. Que bom!" : stats.aerobic > 0 ? "Cada movimento conta. Siga no seu ritmo." : "Uma semana nova, uma oportunidade de se movimentar.";
     $("#main-content").innerHTML = `
-      <div class="page-heading"><div><p class="eyebrow">MOVIMENTO COM PROPÓSITO</p><h1>Saúde e Movimento</h1><p class="page-subtitle">Registre tarefas úteis, acompanhe a intensidade e celebre a constância, sem cobrança.</p></div><label class="month-control" for="health-month">Histórico do mês <input id="health-month" type="month" value="${escapeHTML(month)}"></label></div>
+      <div class="page-heading"><div><p class="eyebrow">MOVIMENTO COM PROPÓSITO</p><h1>Saúde e Movimento</h1><p class="page-subtitle">Indicadores de saúde individuais de ${escapeHTML(activeUser)}. Registre tarefas úteis e celebre a constância.</p></div><div class="dashboard-controls"><label class="month-control" for="health-month">Histórico do mês <input id="health-month" type="month" value="${escapeHTML(month)}"></label>${workScopeControl("health-work-scope")}</div></div>
+      <section class="metric-grid module-summary"><article class="metric-card"><p class="metric-label">Horas de trabalho na semana · ${selectedWorkScope === "couple" ? "casal" : escapeHTML(activeUser)}</p><p class="metric-value">${(workMinutes / 60).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} h</p></article></section>
       <section class="health-overview panel">
         <div class="health-overview-circle">${healthCircleSvg(aerobicGoal ? stats.aerobic / aerobicGoal : 0)}<strong>${Math.round(Math.min(stats.aerobic, aerobicGoal))} <small>/ ${aerobicGoal} min</small></strong></div>
         <div class="health-overview-content"><p class="eyebrow">SEMANA ATUAL · SEM DÍVIDA ACUMULADA</p><h2>${escapeHTML(progressMessage)}</h2><p>${Math.round(Math.min(stats.aerobic, aerobicGoal))} minutos equivalentes · ${Math.round(progress * 100)}% da meta semanal</p><div class="health-stat-row"><span><strong>${stats.moderateMinutes}</strong> min moderados</span><span><strong>${stats.vigorousMinutes}</strong> min vigorosos</span><span><strong>${stats.strengthDays}/${strengthGoal}</strong> dias de fortalecimento</span></div></div>
@@ -1130,10 +1222,12 @@
           <section class="panel"><div class="panel-heading"><div><h2>Contribuições do mês</h2><p>Por tipo de tarefa</p></div></div>${monthlyTasks.length ? `<div class="mini-list">${monthlyTasks.slice(0, 6).map((task) => `<div class="mini-row"><strong>${escapeHTML(task.name)}</strong><span>${task.equivalent} min eq. <small>· ${task.entries} registro(s)</small></span></div>`).join("")}</div>` : `<p class="empty-note">Nenhuma tarefa registrada neste mês.</p>`}</section>
         </div>
       </div>
-      <div class="section-title"><h2>Histórico de tarefas</h2><p>${monthRows.length} registro(s) em ${escapeHTML(month)}</p></div>
-      <section class="panel"><div class="record-list">${monthRows.length ? monthRows.map(renderActivityRow).join("") : `<p class="empty-note">Registre uma tarefa para iniciar seu histórico de movimento.</p>`}</div></section>`;
+      <div class="section-title"><h2>Histórico de tarefas</h2><div class="section-filter">${creatorFilterMarkup("activities")}</div><p>${listedActivities.length} registro(s) em ${escapeHTML(month)}</p></div>
+      <section class="panel"><div class="record-list">${listedActivities.length ? listedActivities.map(renderActivityRow).join("") : `<p class="empty-note">Registre uma tarefa para iniciar seu histórico de movimento.</p>`}</div></section>`;
     $("#activity-form").addEventListener("submit", saveActivity);
     $("#health-month").addEventListener("change", (event) => renderHealth(event.target.value));
+    bindCreatorFilters();
+    bindWorkScope("health-work-scope", () => renderHealth(selectedHealthMonth));
     $("#cancel-activity-edit")?.addEventListener("click", () => { editingActivityId = null; renderHealth(selectedHealthMonth); });
     $$("[data-edit-activity]").forEach((button) => button.addEventListener("click", () => { editingActivityId = button.dataset.editActivity; renderHealth(selectedHealthMonth); }));
     $$("[data-delete-activity]").forEach((button) => button.addEventListener("click", () => deleteActivity(button.dataset.deleteActivity)));
@@ -1146,7 +1240,7 @@
     const id = form.dataset.id || uid();
     const old = db.atividadesFisicas.find((item) => item.id === id);
     const [vinculoTipo, vinculoId] = (values.vinculo || "").split("|");
-    const record = {
+    const record = auditRecord({
       ...(old || {}),
       id,
       data: values.data,
@@ -1156,9 +1250,8 @@
       vinculoId: vinculoId || "",
       minutosAtivos: Number(values.minutosAtivos),
       intensidade: values.intensidade,
-      fortalecimento: values.fortalecimento === "true",
-      updatedAt: new Date().toISOString()
-    };
+      fortalecimento: values.fortalecimento === "true"
+    }, old, values.criadoPor);
     if (old) db.atividadesFisicas = db.atividadesFisicas.map((item) => item.id === id ? record : item);
     else db.atividadesFisicas.push(record);
     saveDB();
@@ -1226,6 +1319,7 @@
           <div class="field"><label for="construction-satisfaction">Satisfação pessoal (1 a 5)</label><select id="construction-satisfaction" name="satisfacao"><option value="">Não informado</option>${[1, 2, 3, 4, 5].map((score) => `<option value="${score}" ${String(item.satisfacao || "") === String(score) ? "selected" : ""}>${score}</option>`).join("")}</select></div>
           <div class="field full"><label for="construction-different">O que faria diferente em outro projeto?</label><textarea id="construction-different" name="fariaDiferente" maxlength="800">${escapeHTML(item.fariaDiferente || "")}</textarea></div>
         </div></fieldset></div>
+          ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit">${editing ? "Salvar projeto" : "Adicionar projeto"}</button></div>
       </form>
     </section>`;
@@ -1248,7 +1342,7 @@
     const evaluationActive = item.status === "Concluída" || item.revisao;
     const materials = item.materiais || [];
     return `<article class="panel construction-card">
-      <div class="plant-card-heading"><div><span class="badge ${item.status === "Suspensa" ? "planned" : ""}">${escapeHTML(item.status || "Planejada")}</span><h3>${escapeHTML(item.nome || "Construção")}</h3><p>${escapeHTML(item.zona || "Zona não informada")} · ${escapeHTML(item.objetivo || "Sem justificativa registrada")}</p></div></div>
+      <div class="plant-card-heading"><div><span class="badge ${item.status === "Suspensa" ? "planned" : ""}">${escapeHTML(item.status || "Planejada")}</span> ${creatorBadge(item)}<h3>${escapeHTML(item.nome || "Construção")}</h3><p>${escapeHTML(item.zona || "Zona não informada")} · ${escapeHTML(item.objetivo || "Sem justificativa registrada")}</p></div></div>
       <div class="construction-progress"><div class="progress-caption"><span>Progresso físico · ${stats.completed}/${stats.stageCount} etapas</span><strong>${stats.progress}%</strong></div><div class="progress-track"><div class="progress-fill" style="width:${stats.progress}%"></div></div></div>
       <div class="plant-stat-grid"><div><small>Orçamento previsto</small><strong>${money(stats.estimated)}</strong></div><div><small>Gasto real</small><strong>${money(stats.actual)}</strong></div><div><small>Saldo a comprar</small><strong>${money(stats.toBuy)}</strong></div><div><small>Orçado vs. realizado</small><strong>${stats.actual > stats.estimated ? `Acima ${money(stats.actual - stats.estimated)}` : `Dentro · ${money(Math.max(0, stats.estimated - stats.actual))} livre`}</strong></div><div><small>Horas previstas</small><strong>${stats.estimatedHours.toLocaleString("pt-BR")} h</strong></div><div><small>Horas realizadas</small><strong>${stats.actualHours.toLocaleString("pt-BR")} h</strong></div></div>
       <p class="plant-hours">${item.inicioPrevisto ? `Início previsto ${formatDate(item.inicioPrevisto)}` : "Início não programado"} · ${item.previsaoConclusao ? `Conclusão prevista ${formatDate(item.previsaoConclusao)}` : "Conclusão sem previsão"}</p>
@@ -1261,6 +1355,7 @@
 
   function renderConstructions() {
     const editing = db.construcoes.find((item) => item.id === editingConstructionId) || {};
+    const constructions = filterByCreator(db.construcoes, "constructions");
     const active = db.construcoes.filter((item) => ["Em andamento", "Planejada"].includes(item.status));
     const totalBudget = db.construcoes.reduce((sum, item) => sum + constructionStats(item).estimated, 0);
     const totalActual = db.construcoes.reduce((sum, item) => sum + constructionStats(item).actual, 0);
@@ -1269,11 +1364,13 @@
       <section class="metric-grid module-summary"><article class="metric-card"><p class="metric-label">Projetos ativos ou planejados</p><p class="metric-value">${active.length}</p></article><article class="metric-card"><p class="metric-label">Orçamento previsto</p><p class="metric-value">${money(totalBudget)}</p></article><article class="metric-card"><p class="metric-label">Gasto real</p><p class="metric-value">${money(totalActual)}</p></article></section>
       ${constructionForm(editing)}
       <div class="section-title"><h2>Projetos da chácara</h2><p>${db.construcoes.length} projeto(s)</p></div>
-      <section class="plant-card-grid">${db.construcoes.length ? db.construcoes.map(renderConstructionCard).join("") : `<p class="empty-note">Ainda não há projetos. Cadastre uma construção ou melhoria acima.</p>`}</section>`;
+      <div class="section-filter construction-filter">${creatorFilterMarkup("constructions")}</div>
+      <section class="plant-card-grid">${constructions.length ? constructions.map(renderConstructionCard).join("") : `<p class="empty-note">Ainda não há projetos para este filtro. Cadastre uma construção ou melhoria acima.</p>`}</section>`;
     const form = $("#construction-form");
     form.addEventListener("submit", saveConstruction);
     $("#cancel-construction-edit")?.addEventListener("click", () => { editingConstructionId = null; renderConstructions(); });
     form.addEventListener("change", updateConstructionEvaluation);
+    bindCreatorFilters();
     $$("[data-add-stage]").forEach((button) => button.addEventListener("click", () => addConstructionRow("stage")));
     $$("[data-add-material]").forEach((button) => button.addEventListener("click", () => addConstructionRow("material")));
     $$("[data-remove-dynamic-row]").forEach((button) => button.addEventListener("click", () => removeConstructionRow(button)));
@@ -1342,11 +1439,10 @@
       ...(oldMaterials.find((entry) => entry.id === material.id) || {}),
       ...material
     }));
-    const record = {
+    const record = auditRecord({
       ...(old || {}), ...values, id, etapas: stages, materiais: materials,
-      revisao: values.revisao === "true",
-      updatedAt: new Date().toISOString()
-    };
+      revisao: values.revisao === "true"
+    }, old, values.criadoPor);
     if (record.status === "Concluída" && !record.conclusaoEfetiva) record.conclusaoEfetiva = today();
     if (record.status !== "Concluída" && !record.revisao) {
       ["utilidadePratica", "beneficiosFinanceiros", "manutencaoFutura", "satisfacao", "fariaDiferente"].forEach((key) => { delete record[key]; });
@@ -1358,7 +1454,7 @@
     const nextMaterialIds = new Set(materials.map((material) => material.id));
     oldMaterials.filter((material) => material.financeiroCustoId && !nextMaterialIds.has(material.id)).forEach((material) => {
       db.movimentacoes = db.movimentacoes.map((movement) => movement.id === material.financeiroCustoId
-        ? { ...movement, vinculoTipo: undefined, vinculoId: undefined, updatedAt: new Date().toISOString() }
+        ? auditRecord({ ...movement, vinculoTipo: undefined, vinculoId: undefined }, movement, creatorOf(movement))
         : movement);
     });
     materials.forEach((material) => {
@@ -1391,7 +1487,7 @@
     if (!window.confirm("Excluir este projeto? Despesas já lançadas permanecerão no Financeiro.")) return;
     const materialIds = new Set((construction.materiais || []).map((material) => material.id));
     db.movimentacoes = db.movimentacoes.map((movement) => materialIds.has(movement.vinculoId)
-      ? { ...movement, vinculoTipo: undefined, vinculoId: undefined, updatedAt: new Date().toISOString() }
+      ? auditRecord({ ...movement, vinculoTipo: undefined, vinculoId: undefined }, movement, creatorOf(movement))
       : movement);
     db.construcoes = db.construcoes.filter((item) => item.id !== id);
     saveDB();
@@ -1413,6 +1509,7 @@
         <div class="field"><label for="planned-hours">Horas estimadas por semana</label><input id="planned-hours" name="horasSemana" type="number" min="0" step="0.5" value="${escapeHTML(item.horasSemana ?? 0)}"></div>
         <div class="field"><label for="planned-cost">Custo previsto (R$)</label><input id="planned-cost" name="custoPrevisto" type="number" min="0" step="0.01" value="${escapeHTML(item.custoPrevisto ?? 0)}"></div>
         <div class="field full"><label for="planned-description">Observações / detalhes</label><textarea id="planned-description" name="descricao" maxlength="500" placeholder="O que seria útil lembrar?">${escapeHTML(item.descricao || "")}</textarea></div>
+        ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit">${item.id ? "Salvar marco" : "Adicionar ao calendário"}</button></div>
       </form>
     </section>`;
@@ -1538,7 +1635,7 @@
     const id = form.dataset.id || uid();
     const activities = plannedActivities();
     const old = activities.find((item) => item.id === id);
-    const record = { ...(old || {}), ...values, id, horasSemana: Number(values.horasSemana || 0), custoPrevisto: Number(values.custoPrevisto || 0), updatedAt: new Date().toISOString() };
+    const record = auditRecord({ ...(old || {}), ...values, id, horasSemana: Number(values.horasSemana || 0), custoPrevisto: Number(values.custoPrevisto || 0) }, old, values.criadoPor);
     db.configuracoes.atividadesPlanejadas = old ? activities.map((item) => item.id === id ? record : item) : [...activities, record];
     saveDB();
     editingPlanId = null;
@@ -1561,7 +1658,7 @@
     const animal = filteredByMonth(db.producaoAnimal, month);
     const activities = filteredByMonth(db.atividadesFisicas, month);
     const workHours = activities.filter(isWork).reduce((sum, item) => sum + activityMinutes(item), 0) / 60;
-    const health = healthStats(activities);
+    const health = healthStats(trackedHealthRows(activities));
     const groupProduction = (rows, getName) => {
       const totals = new Map();
       rows.forEach((item) => {
@@ -1588,7 +1685,8 @@
       producaoAgricola: groupProduction(crops, (record) => harvestPlant(record)?.cultura || record.cultura || "Colheita"),
       producaoAnimal: groupProduction(animal, (record) => record.produto || "Produção"),
       avancosConstrucoes: db.construcoes.map((project) => ({ id: project.id, nome: project.nome || "Construção", status: project.status || "Planejada", ...constructionStats(project) })),
-      horasTrabalhadas: workHours,
+      horasTrabalhadas: selectedWorkScope === "couple" ? workHours : activities.filter((item) => isWork(item) && creatorOf(item) === activeUser).reduce((sum, item) => sum + activityMinutes(item), 0) / 60,
+      horasTrabalhadasEscopo: selectedWorkScope,
       saude: { minutosModerados: health.moderateMinutes, minutosVigorosos: health.vigorousMinutes, fortalecimentoDias: health.strengthDays },
       reflexoes: { ...(existing.reflexoes || {}), ...reflections },
       updatedAt: existing.updatedAt || new Date().toISOString()
@@ -1608,7 +1706,7 @@
       ? `<ul>${rows.map((item) => `<li>${escapeHTML(item.name)}: ${Number(item.quantity).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ${escapeHTML(item.unit)}</li>`).join("")}</ul>`
       : "<p>Sem produção registrada.</p>";
     return `<section class="panel printable-close" id="printable-close">
-      <div class="closure-report-heading"><p class="eyebrow">RETRATO CONSOLIDADO</p><h2>Fechamento de ${escapeHTML(snapshot.mes)}</h2><p>Gerado em ${formatDate(String(snapshot.updatedAt || "").slice(0, 10))} · Economia familiar estimada é separada do saldo financeiro.</p></div>
+      <div class="closure-report-heading"><p class="eyebrow">RETRATO CONSOLIDADO</p><h2>Fechamento de ${escapeHTML(snapshot.mes)} ${creatorBadge(snapshot)}</h2><p>Gerado em ${formatDate(String(snapshot.updatedAt || "").slice(0, 10))} · Economia familiar estimada é separada do saldo financeiro.</p></div>
       <div class="closure-report-grid">
         <div><h3>Financeiro</h3><p>Receitas da família: <strong>${money(snapshot.receitasFamilia)}</strong></p><p>Despesas da família: <strong>${money(snapshot.despesasFamilia)}</strong></p><p>Gastos com mercado: <strong>${money(snapshot.gastosMercado)}</strong></p><p>Despesas da chácara: <strong>${money(snapshot.despesasChacara)}</strong></p><p>Receitas de vendas: <strong>${money(snapshot.receitasVendas)}</strong></p><p>Saldo financeiro: <strong>${money(snapshot.saldoFinanceiro)}</strong></p><p>Economia estimada com alimentos próprios: <strong>${money(snapshot.economiaAlimentosProprios)}</strong></p></div>
         <div><h3>Produção agrícola</h3>${production(snapshot.producaoAgricola)}<h3>Produção animal</h3>${production(snapshot.producaoAnimal)}</div>
@@ -1632,12 +1730,15 @@
       <section class="panel closing-controls"><form id="closing-form" class="form-grid">
         <div class="field"><label for="closing-month">Mês a consolidar</label><input id="closing-month" name="mes" type="month" required value="${escapeHTML(month)}"></div>
         ${REFLECTION_QUESTIONS.map(([key, question]) => `<div class="field"><label for="reflection-${key}">${escapeHTML(question)} <span>(opcional)</span></label><textarea id="reflection-${key}" name="${key}" maxlength="800">${escapeHTML(existing?.reflexoes?.[key] || "")}</textarea></div>`).join("")}
+        ${creatorField(existing || {})}
         <div class="form-actions"><button class="button button-primary" type="submit">${existing ? "Atualizar fechamento" : "Gerar e salvar fechamento"}</button>${existing ? `<button class="button button-secondary" type="button" id="print-closing">Imprimir / Salvar PDF</button>` : ""}</div>
       </form></section>
       ${closureReport(snapshot)}
       <div class="section-title"><h2>Fechamentos salvos</h2><p>${savedClosings.length} mês(es)</p></div>
-      <section class="panel"><div class="record-list">${savedClosings.length ? savedClosings.map((item) => `<article class="record-card"><div><h3>${escapeHTML(item.mes || "Mês")}</h3><p>Saldo financeiro ${money(item.saldoFinanceiro || 0)} · Economia de alimentos ${money(item.economiaAlimentosProprios || 0)}</p></div><button class="button button-secondary small" type="button" data-view-closing="${escapeHTML(item.mes)}">Abrir</button></article>`).join("") : `<p class="empty-note">Os fechamentos salvos aparecerão aqui.</p>`}</div></section>`;
+      <div class="section-filter">${creatorFilterMarkup("closings")}</div>
+      <section class="panel"><div class="record-list">${filterByCreator(savedClosings, "closings").length ? filterByCreator(savedClosings, "closings").map((item) => `<article class="record-card"><div><h3>${escapeHTML(item.mes || "Mês")} ${creatorBadge(item)}</h3><p>Saldo financeiro ${money(item.saldoFinanceiro || 0)} · Economia de alimentos ${money(item.economiaAlimentosProprios || 0)}</p></div><button class="button button-secondary small" type="button" data-view-closing="${escapeHTML(item.mes)}">Abrir</button></article>`).join("") : `<p class="empty-note">Nenhum fechamento corresponde a este filtro.</p>`}</div></section>`;
     bindEconomyNavigation();
+    bindCreatorFilters();
     $("#closing-month").addEventListener("change", (event) => { selectedClosingMonth = event.target.value; renderClosing(); });
     $("#closing-form").addEventListener("submit", saveMonthlyClosure);
     $("#print-closing")?.addEventListener("click", () => window.print());
@@ -1650,8 +1751,7 @@
     const month = values.mes;
     const reflections = Object.fromEntries(REFLECTION_QUESTIONS.map(([key]) => [key, values[key] || ""]));
     const existing = db.fechamentosMensais.find((item) => item.mes === month);
-    const snapshot = closureSnapshot(month, reflections, existing || {});
-    snapshot.updatedAt = new Date().toISOString();
+    const snapshot = auditRecord(closureSnapshot(month, reflections, existing || {}), existing, values.criadoPor);
     if (existing) db.fechamentosMensais = db.fechamentosMensais.map((item) => item.mes === month ? snapshot : item);
     else db.fechamentosMensais.push(snapshot);
     selectedClosingMonth = month;
@@ -1730,19 +1830,18 @@
   function saveQuick(event) {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
-    const now = new Date().toISOString();
     if (selectedQuickType === "movimentacao") {
       const record = {
         id: uid(), data: values.data, tipo: values.tipo, origem: values.origem, categoria: values.categoria,
-        situacao: values.situacao, valor: Number(values.valor), descricao: values.descricao || values.categoria, updatedAt: now
+        situacao: values.situacao, valor: Number(values.valor), descricao: values.descricao || values.categoria
       };
-      db.movimentacoes.push(record);
+      db.movimentacoes.push(auditRecord(record));
     } else if (selectedQuickType === "atividade") {
-      db.atividadesFisicas.push({
+      db.atividadesFisicas.push(auditRecord({
         id: uid(), data: values.data, tipo: values.tipo, tarefa: values.tarefa,
         minutosAtivos: Number(values.minutosAtivos), intensidade: values.intensidade,
-        fortalecimento: values.fortalecimento === "true", updatedAt: now
-      });
+        fortalecimento: values.fortalecimento === "true"
+      }));
     } else {
       const [sourceType, sourceId] = (values.vinculo || "").split("|");
       const quantity = Number(values.quantidade || 0);
@@ -1752,13 +1851,13 @@
         return;
       }
       if (sourceType === "plantio") {
-        const record = {
+        const record = auditRecord({
           id: uid(), plantioId: sourceId, data: values.data, quantidade: quantity, unidade: values.unidade,
           consumoFamilia: Number(values.consumoFamilia || 0), quantidadeVendida: Number(values.quantidadeVendida || 0),
           valorVenda: Number(values.valorVenda || 0), quantidadeAlimentacaoAnimal: Number(values.quantidadeAlimentacaoAnimal || 0),
           quantidadeArmazenada: Number(values.quantidadeArmazenada || 0), quantidadePerdida: Number(values.quantidadePerdida || 0),
-          lancarVendaFinanceiro: values.lancarVendaFinanceiro === "true", updatedAt: now
-        };
+          lancarVendaFinanceiro: values.lancarVendaFinanceiro === "true"
+        });
         if (record.lancarVendaFinanceiro) {
           record.financeiroVendaId = syncLinkedMovement(record, "colheita-venda", {
             data: record.data, tipo: "entrada", categoria: "Venda de Produção", valor: record.valorVenda,
@@ -1767,14 +1866,14 @@
         }
         db.colheitas.push(record);
       } else if (sourceType === "criacao") {
-        const record = {
+        const record = auditRecord({
           id: uid(), criacaoId: sourceId, data: values.data, produto: values.produto || "Ovos", quantidade: quantity,
           unidade: values.unidade, consumoFamilia: Number(values.consumoFamilia || 0),
           quantidadeVendida: Number(values.quantidadeVendida || 0), valorVenda: Number(values.valorVenda || 0),
           quantidadeArmazenada: Number(values.quantidadeArmazenada || 0), quantidadePerdida: Number(values.quantidadePerdida || 0),
           quantidadeAlimentacaoAnimal: 0, custoExterno: 0, alimentoProprioQuantidade: 0, minutosManejo: 0,
-          lancarVendaFinanceiro: values.lancarVendaFinanceiro === "true", updatedAt: now
-        };
+          lancarVendaFinanceiro: values.lancarVendaFinanceiro === "true"
+        });
         if (record.lancarVendaFinanceiro) {
           record.financeiroVendaId = syncLinkedMovement(record, "producao-animal-venda", {
             data: record.data, tipo: "entrada", categoria: "Venda de Produção", valor: record.valorVenda,
@@ -1798,6 +1897,15 @@
     $("#menu-button").setAttribute("aria-expanded", "false");
   }
 
+  function setActiveProfile(user) {
+    if (!USERS.includes(user)) return;
+    activeUser = user;
+    sessionStorage.setItem(PROFILE_KEY, user);
+    $("#active-profile-select").value = user;
+    $("#profile-dialog").close();
+    render();
+  }
+
   function initialize() {
     try {
       db = loadDB();
@@ -1810,8 +1918,17 @@
     }
     const savedTheme = localStorage.getItem(THEME_KEY);
     if (savedTheme === "dark") document.documentElement.dataset.theme = "dark";
+    const savedProfile = sessionStorage.getItem(PROFILE_KEY);
+    activeUser = USERS.includes(savedProfile) ? savedProfile : "";
+    $("#active-profile-select").value = activeUser || "";
+    $("#active-profile-select").addEventListener("change", (event) => setActiveProfile(event.target.value));
+    $$("[data-select-profile]").forEach((button) => button.addEventListener("click", () => setActiveProfile(button.dataset.selectProfile)));
+    $("#profile-dialog").addEventListener("cancel", (event) => {
+      if (!activeUser) event.preventDefault();
+    });
     if (!location.hash) location.hash = "#/inicio";
     render();
+    if (!activeUser) $("#profile-dialog").showModal();
     updateBackupWarning();
 
     window.addEventListener("hashchange", render);

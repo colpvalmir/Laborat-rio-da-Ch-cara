@@ -20,6 +20,7 @@
     <div class="top-actions">
       <button class="button button-primary quick-open" id="quick-open" type="button">＋ <span>Registro rápido</span></button>
       <button class="icon-button theme-toggle" id="theme-toggle" type="button" aria-label="Alternar tema claro e escuro" title="Alternar tema">◐</button>
+      <label class="profile-switch" for="active-profile-select"><span>Perfil:</span><select id="active-profile-select" aria-label="Selecionar perfil ativo"><option value="" disabled>Selecionar</option><option value="Valmir">Valmir</option><option value="Amanda">Amanda</option></select></label>
       <button class="button button-quiet" id="export-button" type="button">Exportar backup</button>
       <button class="button button-quiet recent-export" id="recent-export-button" type="button">Exportar recentes (30 dias)</button>
       <button class="button button-quiet import-open" id="import-button" type="button">Importar / Mesclar JSON</button>
@@ -55,6 +56,17 @@
   </div>
 
   <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+  <dialog class="profile-dialog" id="profile-dialog" aria-labelledby="profile-title">
+    <div class="profile-dialog-content">
+      <p class="eyebrow">PERFIL DA SESSÃO</p>
+      <h2 id="profile-title">Quem está usando o Laboratório da Chácara agora?</h2>
+      <p>Selecione quem está registrando atividades. Você pode trocar de perfil a qualquer momento.</p>
+      <div class="profile-options">
+        <button class="button button-primary profile-option" type="button" data-select-profile="Valmir">Valmir</button>
+        <button class="button button-primary profile-option" type="button" data-select-profile="Amanda">Amanda</button>
+      </div>
+    </div>
+  </dialog>
   <dialog class="quick-dialog" id="quick-dialog" aria-labelledby="quick-title">
     <div class="dialog-heading">
       <div><p class="eyebrow">UM REGISTRO, SEM COMPLICAÇÃO</p><h2 id="quick-title">Registro rápido</h2></div>
