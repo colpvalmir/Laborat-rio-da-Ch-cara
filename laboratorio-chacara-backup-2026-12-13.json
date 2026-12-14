@@ -1,0 +1,115 @@
+{
+  "app": "Laboratório da Chácara",
+  "version": 1,
+  "exportedAt": "2026-12-13T23:44:53.988Z",
+  "recentOnly": false,
+  "data": {
+    "movimentacoes": [
+      {
+        "data": "2026-12-13",
+        "tipo": "saida",
+        "origem": "familia",
+        "categoria": "Salário/Renda",
+        "situacao": "realizada",
+        "valor": 11.99,
+        "descricao": "youtube",
+        "id": "68757000-0459-4d0d-8f04-735737fb34a6",
+        "criadoPor": "Valmir",
+        "updatedAt": "2026-12-13T23:44:07.526Z"
+      }
+    ],
+    "precosMercado": [
+      {
+        "id": "exemplo-preco-ovos-caipira-vermelho",
+        "produto": "Ovos caipira/vermelho",
+        "preco": null,
+        "unidade": "dúzia",
+        "estabelecimento": "",
+        "dataConsulta": "",
+        "observacoes": "Exemplo editável: preencha o preço da sua região.",
+        "updatedAt": "2026-12-13T22:48:31.491Z",
+        "exemplo": true
+      },
+      {
+        "id": "exemplo-preco-mandioca",
+        "produto": "Mandioca",
+        "preco": null,
+        "unidade": "kg",
+        "estabelecimento": "",
+        "dataConsulta": "",
+        "observacoes": "Exemplo editável: preencha o preço da sua região.",
+        "updatedAt": "2026-12-13T22:48:31.491Z",
+        "exemplo": true
+      },
+      {
+        "id": "exemplo-preco-batata-doce",
+        "produto": "Batata-doce",
+        "preco": null,
+        "unidade": "kg",
+        "estabelecimento": "",
+        "dataConsulta": "",
+        "observacoes": "Exemplo editável: preencha o preço da sua região.",
+        "updatedAt": "2026-12-13T22:48:31.491Z",
+        "exemplo": true
+      },
+      {
+        "id": "exemplo-preco-milho-verde",
+        "produto": "Milho verde",
+        "preco": null,
+        "unidade": "espiga",
+        "estabelecimento": "",
+        "dataConsulta": "",
+        "observacoes": "Exemplo editável: preencha o preço da sua região.",
+        "updatedAt": "2026-12-13T22:48:31.491Z",
+        "exemplo": true
+      },
+      {
+        "id": "exemplo-preco-feij-o-carioca",
+        "produto": "Feijão carioca",
+        "preco": null,
+        "unidade": "kg",
+        "estabelecimento": "",
+        "dataConsulta": "",
+        "observacoes": "Exemplo editável: preencha o preço da sua região.",
+        "updatedAt": "2026-12-13T22:48:31.491Z",
+        "exemplo": true
+      },
+      {
+        "id": "exemplo-preco-banana",
+        "produto": "Banana",
+        "preco": null,
+        "unidade": "kg",
+        "estabelecimento": "",
+        "dataConsulta": "",
+        "observacoes": "Exemplo editável: preencha o preço da sua região.",
+        "updatedAt": "2026-12-13T22:48:31.491Z",
+        "exemplo": true
+      }
+    ],
+    "plantios": [],
+    "colheitas": [],
+    "criacoes": [],
+    "producaoAnimal": [],
+    "construcoes": [],
+    "atividadesFisicas": [],
+    "fechamentosMensais": [],
+    "configuracoes": {
+      "metaHorasSemanais": 6,
+      "metaAerobicaSemanal": 150,
+      "metaFortalecimentoSemanal": 2,
+      "atividadesPlanejadas": [],
+      "zonasChacara": [
+        "Casa",
+        "Curva de Nível 1",
+        "Curva de Nível 2",
+        "Curva de Nível 3",
+        "Curva de Nível 4",
+        "Galinheiro",
+        "Pomar",
+        "Poço / Irrigação",
+        "Área Geral"
+      ]
+    },
+    "updatedAt": "2026-12-13T23:44:07.526Z"
+  }
+}

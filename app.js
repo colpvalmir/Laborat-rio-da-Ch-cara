@@ -118,6 +118,99 @@
     return `<span class="record-audit"><span class="badge creator-badge" title="Criado por ${escapeHTML(creatorOf(item))}${escapeHTML(editor)}">${escapeHTML(creatorOf(item))}</span>${editLabel}</span>`;
   }
 
+  const PAYMENT_METHODS = ["Dinheiro / Pix", "Cartão de Débito", "Cartão de Crédito", "Boleto / Outros"];
+
+  function paymentBadge(item) {
+    if (item.tipo !== "saida") return "";
+    const method = PAYMENT_METHODS.includes(item.formaPagamento) ? item.formaPagamento : "Não informado";
+    const condition = item.totalParcelas > 1
+      ? `${item.parcelaAtual || 1}/${item.totalParcelas}`
+      : item.condicaoPagamento || "À vista";
+    return `<span class="badge payment-badge">${escapeHTML(method)} · ${escapeHTML(condition)}</span>`;
+  }
+
+  function paymentFields(prefix, item = {}, editing = false) {
+    const hasRecordedMethod = PAYMENT_METHODS.includes(item.formaPagamento);
+    const method = hasRecordedMethod ? item.formaPagamento : editing ? "" : "Dinheiro / Pix";
+    const condition = item.totalParcelas > 1 || item.condicaoPagamento === "Parcelado" ? "Parcelado" : "À vista";
+    return `<div class="field full payment-fields" id="${prefix}-payment-fields">
+      <div class="payment-grid">
+        <div class="field"><label for="${prefix}-payment-method">Forma de pagamento</label><select id="${prefix}-payment-method" name="formaPagamento">${editing && !hasRecordedMethod ? '<option value="" selected>Não informado</option>' : ""}${PAYMENT_METHODS.map((option) => `<option value="${escapeHTML(option)}" ${method === option ? "selected" : ""}>${escapeHTML(option)}</option>`).join("")}</select></div>
+        <div class="field"><label for="${prefix}-payment-condition">Condição de pagamento</label><select id="${prefix}-payment-condition" name="condicaoPagamento" ${editing ? "disabled" : ""}><option value="À vista" ${condition === "À vista" ? "selected" : ""}>À vista</option><option value="Parcelado" ${condition === "Parcelado" ? "selected" : ""}>Parcelado</option></select></div>
+        <div class="field payment-installments" id="${prefix}-installments-field" ${condition !== "Parcelado" ? "hidden" : ""}><label for="${prefix}-installments">Número de parcelas</label><input id="${prefix}-installments" name="totalParcelas" type="number" min="2" max="48" step="1" value="${item.totalParcelas > 1 ? item.totalParcelas : 2}" ${editing ? "disabled" : ""} ${condition === "Parcelado" && !editing ? "required" : ""}></div>
+      </div>
+      ${editing ? '<p class="form-note">O parcelamento é definido ao criar a saída; para manter o histórico, cada parcela existente é editada individualmente.</p>' : ""}
+    </div>`;
+  }
+
+  function bindPaymentFields(typeId, prefix) {
+    const type = $(`#${typeId}`);
+    const condition = $(`#${prefix}-payment-condition`);
+    const installments = $(`#${prefix}-installments`);
+    const container = $(`#${prefix}-payment-fields`);
+    const installmentsField = $(`#${prefix}-installments-field`);
+    const editableInstallments = !installments.disabled;
+    const update = () => {
+      container.hidden = type.value !== "saida";
+      const isInstallment = type.value === "saida" && condition.value === "Parcelado";
+      installmentsField.hidden = !isInstallment;
+      installments.required = isInstallment && editableInstallments;
+      installments.disabled = !isInstallment || !editableInstallments;
+    };
+    type.addEventListener("change", update);
+    condition.addEventListener("change", update);
+    update();
+  }
+
+  function incrementMonth(dateString, offset) {
+    const [year, month, day] = dateString.split("-").map(Number);
+    const firstOfTarget = new Date(year, month - 1 + offset, 1);
+    const lastDay = new Date(firstOfTarget.getFullYear(), firstOfTarget.getMonth() + 1, 0).getDate();
+    const targetDay = Math.min(day, lastDay);
+    return `${firstOfTarget.getFullYear()}-${String(firstOfTarget.getMonth() + 1).padStart(2, "0")}-${String(targetDay).padStart(2, "0")}`;
+  }
+
+  function movementRecords(record, existing = null) {
+    if (existing) return [auditRecord(record, existing, record.criadoPor)];
+    if (record.tipo !== "saida") return [auditRecord(record)];
+
+    const isInstallment = record.condicaoPagamento === "Parcelado";
+    const total = isInstallment ? Number(record.totalParcelas) : 1;
+    if (isInstallment && (!Number.isInteger(total) || total < 2 || total > 48)) {
+      throw new Error("O número de parcelas deve estar entre 2 e 48.");
+    }
+    if (total === 1) {
+      return [auditRecord({
+        ...record,
+        condicaoPagamento: "À vista",
+        parcelaAtual: 1,
+        totalParcelas: 1
+      })];
+    }
+
+    const totalCents = Math.round(Number(record.valor) * 100);
+    const centsPerInstallment = Math.floor(totalCents / total);
+    const firstInstallmentCents = centsPerInstallment + (totalCents - centsPerInstallment * total);
+    const groupId = uid();
+    return Array.from({ length: total }, (_, index) => {
+      const installmentNumber = index + 1;
+      const cents = installmentNumber === 1 ? firstInstallmentCents : centsPerInstallment;
+      const installment = {
+        ...record,
+        id: uid(),
+        data: incrementMonth(record.data, index),
+        valor: cents / 100,
+        descricao: `${record.descricao || record.categoria} (Parcela ${installmentNumber}/${total})`,
+        situacao: installmentNumber === 1 ? record.situacao : "prevista",
+        condicaoPagamento: "Parcelado",
+        parcelaAtual: installmentNumber,
+        totalParcelas: total,
+        grupoParcelaId: groupId
+      };
+      return auditRecord(installment);
+    });
+  }
+
   function creatorFilterMarkup(key, label = "Usuário") {
     const selected = userFilters[key] || "todos";
     return `<div class="field"><label for="filter-user-${escapeHTML(key)}">${label}</label><select id="filter-user-${escapeHTML(key)}" data-creator-filter="${escapeHTML(key)}"><option value="todos" ${selected === "todos" ? "selected" : ""}>Todos</option><option value="Valmir" ${selected === "Valmir" ? "selected" : ""}>Valmir</option><option value="Amanda" ${selected === "Amanda" ? "selected" : ""}>Amanda</option></select></div>`;
@@ -538,6 +631,7 @@
         <div class="field"><label for="movement-plant">Insumo vinculado a plantio</label><select id="movement-plant" name="plantioId"><option value="">Sem vínculo</option>${db.plantios.map((plant) => `<option value="${escapeHTML(plant.id)}" ${item.plantioId === plant.id ? "selected" : ""}>${escapeHTML(plant.cultura || "Plantio")}${plant.variedade ? ` · ${escapeHTML(plant.variedade)}` : ""}</option>`).join("")}</select></div>
         <div class="field"><label for="movement-status">Situação</label><select id="movement-status" name="situacao"><option value="realizada" ${item.situacao !== "prevista" ? "selected" : ""}>Realizada</option><option value="prevista" ${item.situacao === "prevista" ? "selected" : ""}>Prevista</option></select></div>
         <div class="field"><label for="movement-value">Valor (R$)</label><input id="movement-value" name="valor" type="number" min="0.01" step="0.01" inputmode="decimal" required placeholder="0,00" value="${escapeHTML(item.valor ?? "")}"></div>
+        ${paymentFields("movement", item, editing)}
         <div class="field full"><label for="movement-description">Descrição</label><input id="movement-description" name="descricao" maxlength="160" placeholder="Ex.: compra de sementes" value="${escapeHTML(item.descricao || "")}"></div>
         ${creatorField(item)}
         <div class="form-actions"><button class="button button-primary" type="submit">${editing ? "Salvar alterações" : "Adicionar movimentação"}</button></div>
@@ -549,9 +643,13 @@
     const month = $("#finance-month")?.value || monthNow();
     const origin = $("#finance-origin")?.value || "";
     const situation = $("#finance-situation")?.value || "";
+    const paymentMethod = $("#finance-payment-method")?.value || "";
     let records = db.movimentacoes.filter((item) => String(item.data || "").slice(0, 7) === month);
     if (origin) records = records.filter((item) => item.origem === origin);
     if (situation) records = records.filter((item) => item.situacao === situation);
+    if (paymentMethod) {
+      records = records.filter((item) => item.tipo === "saida" && (PAYMENT_METHODS.includes(item.formaPagamento) ? item.formaPagamento : "Não informado") === paymentMethod);
+    }
     records = filterByCreator(records, "movements");
     records.sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
     const edit = db.movimentacoes.find((item) => item.id === editingMovementId) || {};
@@ -563,15 +661,18 @@
             <div class="field"><label for="finance-month">Mês</label><input id="finance-month" type="month" value="${escapeHTML(month)}"></div>
             <div class="field"><label for="finance-origin">Origem</label><select id="finance-origin"><option value="">Todas</option><option value="familia" ${origin === "familia" ? "selected" : ""}>Família</option><option value="chacara" ${origin === "chacara" ? "selected" : ""}>Chácara</option></select></div>
             <div class="field"><label for="finance-situation">Situação</label><select id="finance-situation"><option value="">Todas</option><option value="realizada" ${situation === "realizada" ? "selected" : ""}>Realizada</option><option value="prevista" ${situation === "prevista" ? "selected" : ""}>Prevista</option></select></div>
+            <div class="field"><label for="finance-payment-method">Forma de pagamento</label><select id="finance-payment-method"><option value="">Todas</option><option value="Não informado" ${paymentMethod === "Não informado" ? "selected" : ""}>Não informado</option>${PAYMENT_METHODS.map((method) => `<option value="${escapeHTML(method)}" ${paymentMethod === method ? "selected" : ""}>${escapeHTML(method)}</option>`).join("")}</select></div>
             ${creatorFilterMarkup("movements")}
           </div>
-          <div class="record-list">${records.length ? records.map((item) => `<article class="record-card"><div><h3>${escapeHTML(item.descricao || item.categoria)} ${creatorBadge(item)}</h3><p>${formatDate(item.data)} · ${escapeHTML(item.categoria)} · ${item.origem === "chacara" ? "Chácara" : "Família"}${item.zona ? ` · ${escapeHTML(item.zona)}` : ""}</p><span class="badge ${item.situacao === "prevista" ? "planned" : ""}">${item.situacao === "prevista" ? "Prevista" : "Realizada"}</span></div><strong class="record-value ${item.tipo === "entrada" ? "positive" : ""}">${item.tipo === "entrada" ? "+" : "−"} ${money(item.valor)}</strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-movement="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-movement="${escapeHTML(item.id)}">Excluir</button></div></article>`).join("") : `<p class="empty-note">Nenhum lançamento corresponde a esses filtros.</p>`}</div>
+          <div class="record-list">${records.length ? records.map((item) => `<article class="record-card"><div><h3>${escapeHTML(item.descricao || item.categoria)} ${creatorBadge(item)}</h3><p>${formatDate(item.data)} · ${escapeHTML(item.categoria)} · ${item.origem === "chacara" ? "Chácara" : "Família"}${item.zona ? ` · ${escapeHTML(item.zona)}` : ""}</p><span class="badge ${item.situacao === "prevista" ? "planned" : ""}">${item.situacao === "prevista" ? "Prevista" : "Realizada"}</span> ${paymentBadge(item)}</div><strong class="record-value ${item.tipo === "entrada" ? "positive" : ""}">${item.tipo === "entrada" ? "+" : "−"} ${money(item.valor)}</strong><div class="record-actions"><button class="button button-secondary small" type="button" data-edit-movement="${escapeHTML(item.id)}">Editar</button><button class="button button-danger small" type="button" data-delete-movement="${escapeHTML(item.id)}">Excluir</button></div></article>`).join("") : `<p class="empty-note">Nenhum lançamento corresponde a esses filtros.</p>`}</div>
         </section>
       </div>`;
     $("#movement-form").addEventListener("submit", saveMovement);
+    bindPaymentFields("movement-type", "movement");
     $("#finance-month").addEventListener("change", renderFinance);
     $("#finance-origin").addEventListener("change", renderFinance);
     $("#finance-situation").addEventListener("change", renderFinance);
+    $("#finance-payment-method").addEventListener("change", renderFinance);
     bindCreatorFilters();
     $("#cancel-movement-edit")?.addEventListener("click", () => { editingMovementId = null; renderFinance(); });
     $$("[data-edit-movement]").forEach((button) => button.addEventListener("click", () => { editingMovementId = button.dataset.editMovement; renderFinance(); window.scrollTo({ top: 0, behavior: "smooth" }); }));
@@ -587,15 +688,35 @@
     const record = { ...(existing || {}), ...Object.fromEntries(formData.entries()) };
     record.valor = Number(record.valor);
     record.id = id;
-    Object.assign(record, auditRecord(record, existing, form.elements.criadoPor?.value));
+    if (record.tipo === "saida") {
+      if (!existing) {
+        record.formaPagamento = formData.get("formaPagamento") || "Dinheiro / Pix";
+        record.condicaoPagamento = formData.get("condicaoPagamento") || "À vista";
+        record.totalParcelas = record.condicaoPagamento === "Parcelado" ? Number(formData.get("totalParcelas")) : 1;
+      } else {
+        record.formaPagamento = formData.get("formaPagamento") || existing.formaPagamento;
+      }
+    } else {
+      delete record.formaPagamento;
+      delete record.condicaoPagamento;
+      delete record.parcelaAtual;
+      delete record.totalParcelas;
+    }
     if (!record.zona) delete record.zona;
     if (!record.plantioId) delete record.plantioId;
-    if (existing) db.movimentacoes = db.movimentacoes.map((item) => item.id === id ? record : item);
-    else db.movimentacoes.push(record);
+    let savedRecords;
+    try {
+      savedRecords = movementRecords(record, existing);
+    } catch (error) {
+      showToast(error.message, true);
+      return;
+    }
+    if (existing) db.movimentacoes = db.movimentacoes.map((item) => item.id === id ? savedRecords[0] : item);
+    else db.movimentacoes.push(...savedRecords);
     saveDB();
     editingMovementId = null;
     renderFinance();
-    showToast(existing ? "Movimentação atualizada." : "Movimentação adicionada.");
+    showToast(existing ? "Movimentação atualizada." : savedRecords.length > 1 ? `${savedRecords.length} parcelas adicionadas.` : "Movimentação adicionada.");
   }
 
   function deleteMovement(id) {
@@ -1790,7 +1911,9 @@
       <div class="field"><label for="quick-category">Categoria</label><select id="quick-category" name="categoria">${CATEGORIES.map((category) => `<option>${escapeHTML(category)}</option>`).join("")}</select></div>
       <div class="field"><label for="quick-value">Valor (R$)</label><input id="quick-value" name="valor" type="number" min="0.01" step="0.01" required placeholder="0,00"></div>
       <div class="field"><label for="quick-status">Situação</label><select id="quick-status" name="situacao"><option value="realizada">Realizada</option><option value="prevista">Prevista</option></select></div>
+      ${paymentFields("quick")}
       <div class="field full"><label for="quick-description">Descrição</label><input id="quick-description" name="descricao" maxlength="160" placeholder="O que aconteceu?"></div>`;
+    bindPaymentFields("quick-type", "quick");
   }
 
   function quickActivityFields() {
@@ -1830,12 +1953,25 @@
   function saveQuick(event) {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    let quickMovementCount = 0;
     if (selectedQuickType === "movimentacao") {
       const record = {
         id: uid(), data: values.data, tipo: values.tipo, origem: values.origem, categoria: values.categoria,
         situacao: values.situacao, valor: Number(values.valor), descricao: values.descricao || values.categoria
       };
-      db.movimentacoes.push(auditRecord(record));
+      if (record.tipo === "saida") {
+        record.formaPagamento = values.formaPagamento || "Dinheiro / Pix";
+        record.condicaoPagamento = values.condicaoPagamento || "À vista";
+        record.totalParcelas = record.condicaoPagamento === "Parcelado" ? Number(values.totalParcelas) : 1;
+      }
+      try {
+        const savedRecords = movementRecords(record);
+        db.movimentacoes.push(...savedRecords);
+        quickMovementCount = savedRecords.length;
+      } catch (error) {
+        showToast(error.message, true);
+        return;
+      }
     } else if (selectedQuickType === "atividade") {
       db.atividadesFisicas.push(auditRecord({
         id: uid(), data: values.data, tipo: values.tipo, tarefa: values.tarefa,
@@ -1889,7 +2025,7 @@
     saveDB();
     $("#quick-dialog").close();
     render();
-    showToast(selectedQuickType === "movimentacao" ? "Movimentação registrada." : selectedQuickType === "atividade" ? "Atividade registrada." : "Colheita / produção registrada.");
+    showToast(selectedQuickType === "movimentacao" ? quickMovementCount > 1 ? `${quickMovementCount} parcelas registradas.` : "Movimentação registrada." : selectedQuickType === "atividade" ? "Atividade registrada." : "Colheita / produção registrada.");
   }
 
   function closeMenu() {
